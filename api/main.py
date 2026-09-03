@@ -18,6 +18,7 @@ from data.badges import get_badges, BADGE_DEFINITIONS
 from quiz.quiz_generator import generate_questions
 from quiz.quiz_session import QuizSession
 from quiz.mastery_updater import finish_session
+from rl.inference import recommend_topic as dqn_recommend_topic, is_dqn_available
 
 app = FastAPI(title="RL Tutor API", version="6.0")
 app.add_middleware(CORSMiddleware,
@@ -279,7 +280,26 @@ def recommend(student_id: str, subject: str):
         if raw == 0.0: return 0.5 + due_bonus
         return (1.0 - eff) + (days / 14.0) * 0.3 + due_bonus
 
-    best      = max(valid, key=urgency)
+    # Prefer the trained DQN, restricted to the same subject-scoped,
+    # prerequisite-checked topic list the heuristic uses (`valid`), so it
+    # can never recommend something locked or from another subject. If the
+    # model file isn't present or inference fails for any reason,
+    # dqn_recommend_topic() returns None and we fall back to the heuristic.
+    dqn_pick = None
+    try:
+        dqn_pick = dqn_recommend_topic(mastery_map, valid)
+    except Exception as e:
+        print(f"[recommend] DQN recommendation errored, using heuristic: {e}")
+
+    if dqn_pick:
+        best         = dqn_pick["topic"]
+        rec_source   = "dqn"
+        q_value      = dqn_pick["q_value"]
+    else:
+        best         = max(valid, key=urgency)
+        rec_source   = "heuristic"
+        q_value      = None
+
     tname     = best.split("::")[-1]
     m         = mastery_map.get(best, {})
     eff       = round(m.get("effective_mastery", 0.0), 2)
@@ -302,7 +322,8 @@ def recommend(student_id: str, subject: str):
     return {"topic": best, "topic_name": tname, "subject": subject,
             "subject_label": SUBJECTS[subject]["label"], "reason": reason,
             "effective_mastery": eff, "days_since": days, "is_final": False,
-            "topics_to_final": remaining, "is_srs_due": is_due}
+            "topics_to_final": remaining, "is_srs_due": is_due,
+            "recommendation_source": rec_source, "q_value": q_value}
 
 # ── Quiz ──────────────────────────────────────────────────────────
 
@@ -379,4 +400,5 @@ def submit_answer(body: AnswerRequest):
 
 @app.get("/health")
 def health():
-    return {"status":"ok","subjects":list(SUBJECTS.keys()),"active_sessions":len(active_sessions)}
+    return {"status":"ok","subjects":list(SUBJECTS.keys()),"active_sessions":len(active_sessions),
+            "dqn_available": is_dqn_available()}

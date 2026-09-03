@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
-MODEL  = "llama-3.3-70b-versatile"
+MODEL  = "openai/gpt-oss-120b"  # llama-3.3-70b-versatile was removed from Groq's lineup
 
 SUBJECT_CONTEXT = {
     "dsa":        "Data Structures and Algorithms",
@@ -201,43 +201,55 @@ Return ONLY a raw JSON array:
     system_prompt = """You are an expert CS professor generating exam questions.
 Output ONLY a valid raw JSON array. No markdown. No explanation. Start with [ end with ]."""
 
-    response = client.chat.completions.create(
-        model=MODEL,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user",   "content": user_prompt},
-        ],
-        temperature=0.7,
-        max_tokens=3000,
-    )
+    # gpt-oss-120b occasionally emits a malformed/unterminated JSON string
+    # (an unescaped quote or stray control character inside an option),
+    # unlike the retired llama-3.3-70b-versatile model this was built
+    # against. A short retry absorbs that flakiness instead of failing
+    # the whole quiz on one bad generation.
+    last_error = None
+    for attempt in range(3):
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user",   "content": user_prompt},
+            ],
+            temperature=0.7,
+            max_tokens=3000,
+        )
 
-    raw = response.choices[0].message.content.strip()
+        raw = response.choices[0].message.content.strip()
 
-    if "```" in raw:
-        raw = raw.replace("```json","").replace("```","").strip()
+        if "```" in raw:
+            raw = raw.replace("```json","").replace("```","").strip()
 
-    start = raw.find("[")
-    end   = raw.rfind("]") + 1
-    if start != -1 and end > start:
-        raw = raw[start:end]
+        start = raw.find("[")
+        end   = raw.rfind("]") + 1
+        if start != -1 and end > start:
+            raw = raw[start:end]
 
-    questions = json.loads(raw)
+        try:
+            questions = json.loads(raw)
+        except json.JSONDecodeError as e:
+            last_error = f"Malformed JSON on attempt {attempt+1}: {e}. Raw (truncated): {raw[:200]}"
+            continue
 
-    validated = []
-    for q in questions:
-        if "text" in q and "opts" in q and "ans" in q and len(q.get("opts",[])) == 4:
-            validated.append({
-                "text":     str(q["text"]),
-                "opts":     [str(o) for o in q["opts"]],
-                "ans":      int(q["ans"]) % 4,
-                "hard":     bool(q.get("hard", False)),
-                "subtopic": str(q.get("subtopic", topic_label[:20])),
-            })
+        validated = []
+        for q in questions:
+            if "text" in q and "opts" in q and "ans" in q and len(q.get("opts",[])) == 4:
+                validated.append({
+                    "text":     str(q["text"]),
+                    "opts":     [str(o) for o in q["opts"]],
+                    "ans":      int(q["ans"]) % 4,
+                    "hard":     bool(q.get("hard", False)),
+                    "subtopic": str(q.get("subtopic", topic_label[:20])),
+                })
 
-    if not validated:
-        raise ValueError(f"No valid questions returned. Raw response: {raw[:200]}")
+        if validated:
+            return validated
+        last_error = f"No valid questions returned on attempt {attempt+1}. Raw (truncated): {raw[:200]}"
 
-    return validated
+    raise ValueError(last_error or "Question generation failed after 3 attempts")
 
 
 if __name__ == "__main__":

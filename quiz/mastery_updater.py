@@ -83,8 +83,12 @@ def finish_session(session: QuizSession) -> dict:
     )
 
     # ── Badge checking ───────────────────────────────────────────
+    # log_session() above already wrote this session to quiz_sessions, so
+    # it's already included in get_sessions() — don't add 1 again, or every
+    # session-count badge (first_blood, consistent, grinder) fires one
+    # session late (first_blood, at exactly count==1, never fires at all).
     all_sessions   = get_sessions(session.student_id, limit=200)
-    session_count  = len(all_sessions) + 1
+    session_count  = len(all_sessions)
     streak         = _compute_streak(session.student_id)
     subj_mastery   = _get_subject_avg_mastery(session.student_id)
 
